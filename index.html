@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>ChatPat</title>
+<meta name="theme-color" content="#0b3d2e">
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; }
+  body {
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    background: #0e1512; color: #e8f0ec;
+    display: flex; flex-direction: column;
+    max-width: 560px; margin: 0 auto; height: 100dvh;
+  }
+  header {
+    padding: 12px 16px; background: #0b3d2e; color: #fff;
+    display: flex; align-items: center; gap: 10px; flex: 0 0 auto;
+  }
+  header .logo {
+    width: 36px; height: 36px; border-radius: 10px; flex: 0 0 auto;
+    background: #19c37d; color: #06281c; font-weight: 800; font-size: 20px;
+    display: flex; align-items: center; justify-content: center;
+  }
+  header h1 { font-size: 19px; line-height: 1.1; }
+  header p { font-size: 12px; opacity: .85; }
+  #chat {
+    flex: 1 1 auto; overflow-y: auto; padding: 14px 12px;
+    display: flex; flex-direction: column; gap: 10px;
+  }
+  .msg {
+    max-width: 88%; padding: 10px 13px; border-radius: 16px;
+    font-size: 15px; line-height: 1.55; white-space: pre-wrap;
+    overflow-wrap: break-word;
+  }
+  .msg.me {
+    align-self: flex-end; background: #19c37d; color: #06281c;
+    border-bottom-right-radius: 4px; font-weight: 550;
+  }
+  .msg.bot {
+    align-self: flex-start; background: #1b2620; color: #e8f0ec;
+    border: 1px solid #2a3a31; border-bottom-left-radius: 4px;
+  }
+  .msg.bot[dir="rtl"] { text-align: right; }
+  .src { margin-top: 10px; padding-top: 8px; border-top: 1px solid #2a3a31; font-size: 13px; }
+  .src b { display: block; margin-bottom: 4px; color: #9fd8bf; }
+  .src a { color: #4cc9f0; text-decoration: none; display: block; padding: 2px 0; overflow-wrap: anywhere; }
+  .typing { opacity: .75; font-style: italic; }
+  .chips { display: flex; gap: 8px; flex-wrap: wrap; padding: 0 12px 8px; flex: 0 0 auto; }
+  .chip {
+    background: #1b2620; border: 1px solid #2a3a31; color: #cfe6da;
+    border-radius: 999px; padding: 7px 12px; font-size: 13px; cursor: pointer;
+  }
+  form {
+    flex: 0 0 auto; display: flex; gap: 8px; padding: 10px 12px calc(10px + env(safe-area-inset-bottom));
+    background: #0e1512; border-top: 1px solid #223129;
+  }
+  #q {
+    flex: 1 1 auto; min-width: 0; border: 1px solid #2a3a31; border-radius: 999px;
+    background: #1b2620; color: #fff; padding: 12px 16px; font-size: 16px; outline: none;
+  }
+  #q:focus { border-color: #19c37d; }
+  #send {
+    flex: 0 0 auto; width: 48px; height: 48px; border: none; border-radius: 50%;
+    background: #19c37d; color: #06281c; font-size: 20px; font-weight: 800; cursor: pointer;
+  }
+  #send:disabled { opacity: .45; }
+</style>
+</head>
+<body>
+<header>
+  <div class="logo">C</div>
+  <div>
+    <h1>ChatPat</h1>
+    <p>Sawal likho · Search karke jawab</p>
+  </div>
+</header>
+
+<div id="chat"></div>
+
+<div class="chips" id="chips">
+  <button class="chip" type="button">Pakistan ka capital kya hai?</button>
+  <button class="chip" type="button">What is photosynthesis?</button>
+  <button class="chip" type="button">مہرن یونیورسٹی کہاں ہے؟</button>
+</div>
+
+<form id="form">
+  <input id="q" type="text" placeholder="Sawal likho…" autocomplete="off" enterkeyhint="send">
+  <button id="send" type="submit" aria-label="Bhejo">↑</button>
+</form>
+
+<script>
+"use strict";
+const chat = document.getElementById("chat");
+const form = document.getElementById("form");
+const input = document.getElementById("q");
+const sendBtn = document.getElementById("send");
+
+const URDU_RE = /[\u0600-\u06FF]/;
+const isUrdu = (t) => URDU_RE.test(t);
+
+function addMsg(text, who, rtl) {
+  const d = document.createElement("div");
+  d.className = "msg " + who;
+  if (rtl) d.dir = "rtl";
+  d.textContent = text;
+  chat.appendChild(d);
+  chat.scrollTop = chat.scrollHeight;
+  return d;
+}
+
+function esc(s) {
+  return String(s).replace(/[&<>"']/g, (c) =>
+    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+/* DuckDuckGo Instant Answer — free, no key */
+async function duckSearch(q) {
+  const url = "https://api.duckduckgo.com/?q=" + encodeURIComponent(q) +
+              "&format=json&no_html=1&skip_disambig=1";
+  const r = await fetch(url);
+  if (!r.ok) throw new Error("ddg " + r.status);
+  const j = await r.json();
+  const out = { text: "", sources: [] };
+  if (j.AbstractText) {
+    out.text = j.AbstractText;
+    if (j.AbstractURL) out.sources.push({ title: j.Heading || "DuckDuckGo", url: j.AbstractURL });
+  } else if (j.Answer) {
+    out.text = String(j.Answer);
+  }
+  const topics = Array.isArray(j.RelatedTopics) ? j.RelatedTopics : [];
+  for (const t of topics) {
+    if (out.sources.length >= 3) break;
+    if (t && t.FirstURL && t.Text) out.sources.push({ title: t.Text.slice(0, 70), url: t.FirstURL });
+  }
+  return out;
+}
+
+/* Wikipedia search + intro extracts — free, no key, CORS via origin=* */
+async function wikiSearch(q, lang) {
+  const base = "https://" + lang + ".wikipedia.org/w/api.php";
+  const searchUrl = base + "?action=query&list=search&srsearch=" + encodeURIComponent(q) +
+                    "&srlimit=3&format=json&origin=*";
+  const r = await fetch(searchUrl);
+  if (!r.ok) throw new Error("wiki " + r.status);
+  const j = await r.json();
+  const hits = (j.query && j.query.search) || [];
+  if (!hits.length) return { text: "", sources: [] };
+
+  const titles = hits.map((h) => h.title).join("|");
+  const exUrl = base + "?action=query&prop=extracts|info&exintro=1&explaintext=1&inprop=url" +
+                "&titles=" + encodeURIComponent(titles) + "&format=json&origin=*";
+  const r2 = await fetch(exUrl);
+  if (!r2.ok) throw new Error("wiki " + r2.status);
+  const j2 = await r2.json();
+  const pages = Object.values((j2.query && j2.query.pages) || {});
+
+  const parts = [];
+  const sources = [];
+  for (const h of hits) {
+    const p = pages.find((x) => x.title === h.title);
+    if (!p) continue;
+    const url = p.fullurl ||
+      "https://" + lang + ".wikipedia.org/wiki/" + encodeURIComponent(h.title.replace(/ /g, "_"));
+    sources.push({ title: h.title + " — Wikipedia", url });
+    if (p.extract && parts.length < 2) {
+      let ex = p.extract.trim().replace(/\s+/g, " ");
+      if (ex.length > 650) ex = ex.slice(0, 650).replace(/\s+\S*$/, "") + "…";
+      parts.push(ex);
+    }
+  }
+  return { text: parts.join("\n\n"), sources };
+}
+
+async function answer(q) {
+  const urdu = isUrdu(q);
+  const lang = urdu ? "ur" : "en";
+
+  const jobs = [
+    duckSearch(q).catch(() => null),
+    wikiSearch(q, lang).catch(() => null)
+  ];
+  /* Roman Urdu / mixed sawal: English Wikipedia bhi try karo */
+  if (!urdu) jobs.push(wikiSearch(q, "ur").catch(() => null));
+  const results = await Promise.all(jobs);
+
+  const texts = [];
+  const sources = [];
+  const seen = new Set();
+  for (const res of results) {
+    if (!res) continue;
+    if (res.text && !texts.some((t) => t.slice(0, 80) === res.text.slice(0, 80))) {
+      texts.push(res.text);
+    }
+    for (const s of res.sources) {
+      if (!seen.has(s.url) && sources.length < 5) { seen.add(s.url); sources.push(s); }
+    }
+  }
+
+  if (!texts.length) {
+    return {
+      text: urdu
+        ? "معذرت، اس سوال کا جواب نہیں ملا۔ سوال تھوڑا بدل کر لکھیں۔"
+        : "Jawab nahi mila. Sawal thora badal kar likho, masalan naam ya topic saaf likho.",
+      sources
+    };
+  }
+  return { text: texts.slice(0, 2).join("\n\n"), sources };
+}
+
+async function ask(q) {
+  q = q.trim();
+  if (!q) return;
+  addMsg(q, "me", isUrdu(q));
+  input.value = "";
+  sendBtn.disabled = true;
+  const wait = addMsg(isUrdu(q) ? "تلاش کر رہا ہوں…" : "Search kar raha hun…", "bot", isUrdu(q));
+  wait.classList.add("typing");
+  try {
+    const a = await answer(q);
+    wait.classList.remove("typing");
+    let html = esc(a.text);
+    if (a.sources.length) {
+      html += '<div class="src"><b>' + (isUrdu(q) ? "ذرائع" : "Sources") + "</b>" +
+        a.sources.map((s) =>
+          '<a href="' + esc(s.url) + '" target="_blank" rel="noopener noreferrer">' +
+          esc(s.title) + "</a>").join("") + "</div>";
+    }
+    wait.innerHTML = html;
+    if (isUrdu(q)) wait.dir = "rtl";
+  } catch (e) {
+    wait.classList.remove("typing");
+    wait.textContent = isUrdu(q)
+      ? "انٹرنیٹ کا مسئلہ ہے۔ دوبارہ کوشش کریں۔"
+      : "Internet ka masla hai. Dobara koshish karo.";
+  } finally {
+    sendBtn.disabled = false;
+    chat.scrollTop = chat.scrollHeight;
+    input.focus();
+  }
+}
+
+form.addEventListener("submit", (e) => { e.preventDefault(); ask(input.value); });
+document.getElementById("chips").addEventListener("click", (e) => {
+  if (e.target.classList.contains("chip")) ask(e.target.textContent);
+});
+
+addMsg("Assalam-o-Alaikum! Main ChatPat hun. Sawal likho, main web par search karke jawab dunga, sources ke sath.", "bot");
+input.focus();
+</script>
+</body>
+</html>
