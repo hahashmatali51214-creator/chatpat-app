@@ -66,6 +66,18 @@
     background: #19c37d; color: #06281c; font-size: 20px; font-weight: 800; cursor: pointer;
   }
   #send:disabled { opacity: .45; }
+
+  #videoPanel { flex:0 0 auto; padding:10px 12px; border-top:1px solid #223129; background:#101a15; display:none; }
+  #videoPanel.open { display:block; }
+  #videoPanel .note { font-size:12px; color:#9fd8bf; margin-bottom:8px; }
+  #videoPanel .row { display:flex; gap:8px; }
+  #vprompt { flex:1 1 auto; min-width:0; border:1px solid #2a3a31; border-radius:999px; background:#1b2620; color:#fff; padding:11px 14px; font-size:15px; outline:none; }
+  #makeVideo { flex:0 0 auto; border:none; border-radius:999px; background:#19c37d; color:#06281c; font-weight:800; padding:0 16px; cursor:pointer; }
+  #makeVideo:disabled { opacity:.45; }
+  #vstatus { font-size:13px; color:#cfe6da; margin-top:8px; min-height:18px; }
+  #vpreview { width:100%; max-height:320px; border-radius:14px; margin-top:8px; display:none; background:#000; }
+  #vdownload { display:none; margin-top:8px; color:#4cc9f0; font-size:14px; }
+  #videoBtn { flex:0 0 auto; border:1px solid #2a3a31; border-radius:999px; background:#1b2620; color:#cfe6da; padding:0 14px; font-weight:700; cursor:pointer; }
 </style>
 </head>
 <body>
@@ -85,7 +97,19 @@
   <button class="chip" type="button">مہرن یونیورسٹی کہاں ہے؟</button>
 </div>
 
+<div id="videoPanel">
+  <div class="note">🎬 AI Video — Free: hilti scenes wali. Asal AI video paid key se hota hai.</div>
+  <div class="row">
+    <input id="vprompt" type="text" placeholder="Video prompt likho…" autocomplete="off">
+    <button id="makeVideo" type="button">Banao</button>
+  </div>
+  <div id="vstatus"></div>
+  <video id="vpreview" controls playsinline></video>
+  <a id="vdownload" download="chatpat-video.webm">⬇ Video Download Karo</a>
+</div>
+
 <form id="form">
+  <button id="videoBtn" type="button">🎬 Video</button>
   <input id="q" type="text" placeholder="Sawal likho…" autocomplete="off" enterkeyhint="send">
   <button id="send" type="submit" aria-label="Bhejo">↑</button>
 </form>
@@ -115,98 +139,167 @@ function esc(s) {
     ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
 
-/* DuckDuckGo Instant Answer — free, no key */
-async function duckSearch(q) {
-  const url = "https://api.duckduckgo.com/?q=" + encodeURIComponent(q) +
+/* LOGIC START — pure functions, node test me bhi yehi chalte hain */
+const STOP = new Set(("kya hy hai hain tha thi ka ki ke ko me mein par se aur ya batao batain bataye define definition matlab meaning " +
+  "what is are was were the a an of in on at who where when why how tell about please explain give " +
+  "کیا ہے ہیں تھا تھی کہاں کب کیوں کیسے کون کا کی کے کو میں پر سے اور یا بتاؤ بتائیں").split(/\s+/));
+const URDU_MAP = {
+  "مہرن":"Mehran","یونیورسٹی":"University","پاکستان":"Pakistan","دارالحکومت":"capital",
+  "فزکس":"Physics","طبیعیات":"Physics","کیمیا":"Chemistry","حیاتیات":"Biology","ریاضی":"Mathematics",
+  "اسلام":"Islam","آباد":"Abad","اسلام آباد":"Islamabad","کراچی":"Karachi","لاہور":"Lahore",
+  "جامشورو":"Jamshoro","سندھ":"Sindh","انگریزی":"English","اردو":"Urdu","کمپیوٹر":"Computer",
+  "سائنس":"Science","زمین":"Earth","سورج":"Sun","چاند":"Moon","پانی":"Water"
+};
+function tokensOf(t) {
+  return String(t).toLowerCase().replace(/[؟?.,!؛:;()"'’]/g, " ").split(/\s+/).filter(Boolean);
+}
+function extractTopic(q) {
+  const raw = tokensOf(q);
+  const kept = raw.filter((t) => !STOP.has(t));
+  const enTokens = [];
+  for (let i = 0; i < kept.length; i++) {
+    const two = kept[i] + " " + (kept[i + 1] || "");
+    if (URDU_MAP[two]) { enTokens.push(...tokensOf(URDU_MAP[two])); i++; }
+    else enTokens.push(...tokensOf(URDU_MAP[kept[i]] || kept[i]));
+  }
+  return {
+    topic: kept.join(" "),
+    enTopic: enTokens.join(" "),
+    enTokens,
+    isCapital: enTokens.includes("capital"),
+    country: enTokens.filter((t) => t !== "capital").join(" ")
+  };
+}
+function scoreTitle(title, topicTokens) {
+  const tt = tokensOf(title);
+  const topic = topicTokens.filter((t) => !STOP.has(t));
+  if (!topic.length || !tt.length) return -999;
+  const overlap = topic.filter((t) => tt.includes(t)).length;
+  if (!overlap) return -999; /* ghalat topic kabhi nahi */
+  let score = overlap * 40 - Math.abs(tt.length - topic.length) * 4;
+  if (tt.join(" ") === topic.join(" ")) score += 100;
+  if (tt[0] === topic[0]) score += 15;
+  const bad = ["list","songs","song","film","films","discography","episode","episodes","album"];
+  for (const b of bad) if (tt.includes(b) && !topic.includes(b)) score -= 60;
+  if (tt.includes("disambiguation")) score -= 80;
+  return score;
+}
+function pickBest(hits, topicTokens) {
+  let best = null, bestScore = 0;
+  for (const h of hits) {
+    const sc = scoreTitle(h.title, topicTokens);
+    if (sc > bestScore) { bestScore = sc; best = h; }
+  }
+  return best;
+}
+function firstSentence(text) {
+  const clean = String(text).replace(/\s+/g, " ").trim();
+  const m = clean.match(/^.*?[.!?](\s|$)/);
+  return (m ? m[0] : clean).trim();
+}
+function shortAnswer(text) {
+  const clean = String(text).replace(/\s+/g, " ").trim();
+  const first = firstSentence(clean);
+  const rest = clean.slice(first.length).trim();
+  let out = first.length > 220 ? first.slice(0, 220).replace(/\s+\S*$/, "") + "…" : first;
+  if (rest) out += "\n\n" + (rest.length > 320 ? rest.slice(0, 320).replace(/\s+\S*$/, "") + "…" : rest);
+  return out;
+}
+function capitalFromExtract(country, extract) {
+  const clean = String(extract).replace(/\s+/g, " ");
+  const patterns = [
+    /capital(?: and largest city| city)? (?:of [A-Z][A-Za-z ]+? )?is ([A-Z][A-Za-z' -]+?)(?:\.|,| and\b)/,
+    /capital is ([A-Z][A-Za-z' -]+?)(?:\.|,)/,
+    /([A-Z][A-Za-z' -]+?) is the capital/
+  ];
+  for (const re of patterns) {
+    const m = clean.match(re);
+    if (m && m[1].trim().length > 1 && m[1].trim().length < 40) {
+      const city = m[1].trim();
+      const niceCountry = country.replace(/\b\w/g, (c) => c.toUpperCase());
+      return niceCountry + " ka capital " + city + " hai.";
+    }
+  }
+  return "";
+}
+/* LOGIC END */
+
+/* DuckDuckGo Instant Answer — free, no key; sirf relevant heading wala jawab */
+async function duckSearch(topic, topicTokens) {
+  const url = "https://api.duckduckgo.com/?q=" + encodeURIComponent(topic) +
               "&format=json&no_html=1&skip_disambig=1";
   const r = await fetch(url);
   if (!r.ok) throw new Error("ddg " + r.status);
   const j = await r.json();
-  const out = { text: "", sources: [] };
-  if (j.AbstractText) {
-    out.text = j.AbstractText;
-    if (j.AbstractURL) out.sources.push({ title: j.Heading || "DuckDuckGo", url: j.AbstractURL });
-  } else if (j.Answer) {
-    out.text = String(j.Answer);
-  }
-  const topics = Array.isArray(j.RelatedTopics) ? j.RelatedTopics : [];
-  for (const t of topics) {
-    if (out.sources.length >= 3) break;
-    if (t && t.FirstURL && t.Text) out.sources.push({ title: t.Text.slice(0, 70), url: t.FirstURL });
-  }
-  return out;
+  if (!j.AbstractText || scoreTitle(j.Heading || "", topicTokens) <= 0) return null;
+  return { text: shortAnswer(j.AbstractText), title: j.Heading,
+           sources: j.AbstractURL ? [{ title: j.Heading + " — DuckDuckGo", url: j.AbstractURL }] : [] };
 }
 
-/* Wikipedia search + intro extracts — free, no key, CORS via origin=* */
-async function wikiSearch(q, lang) {
+/* Wikipedia: search, relevance check, sirf best sahi topic ka extract */
+async function wikiSearch(query, lang, topicTokens) {
   const base = "https://" + lang + ".wikipedia.org/w/api.php";
-  const searchUrl = base + "?action=query&list=search&srsearch=" + encodeURIComponent(q) +
-                    "&srlimit=3&format=json&origin=*";
+  const searchUrl = base + "?action=query&list=search&srsearch=" + encodeURIComponent(query) +
+                    "&srlimit=8&format=json&origin=*";
   const r = await fetch(searchUrl);
   if (!r.ok) throw new Error("wiki " + r.status);
   const j = await r.json();
   const hits = (j.query && j.query.search) || [];
-  if (!hits.length) return { text: "", sources: [] };
+  const best = pickBest(hits, topicTokens);
+  if (!best) return null;
 
-  const titles = hits.map((h) => h.title).join("|");
   const exUrl = base + "?action=query&prop=extracts|info&exintro=1&explaintext=1&inprop=url" +
-                "&titles=" + encodeURIComponent(titles) + "&format=json&origin=*";
+                "&titles=" + encodeURIComponent(best.title) + "&format=json&origin=*";
   const r2 = await fetch(exUrl);
   if (!r2.ok) throw new Error("wiki " + r2.status);
   const j2 = await r2.json();
-  const pages = Object.values((j2.query && j2.query.pages) || {});
-
-  const parts = [];
-  const sources = [];
-  for (const h of hits) {
-    const p = pages.find((x) => x.title === h.title);
-    if (!p) continue;
-    const url = p.fullurl ||
-      "https://" + lang + ".wikipedia.org/wiki/" + encodeURIComponent(h.title.replace(/ /g, "_"));
-    sources.push({ title: h.title + " — Wikipedia", url });
-    if (p.extract && parts.length < 2) {
-      let ex = p.extract.trim().replace(/\s+/g, " ");
-      if (ex.length > 650) ex = ex.slice(0, 650).replace(/\s+\S*$/, "") + "…";
-      parts.push(ex);
-    }
-  }
-  return { text: parts.join("\n\n"), sources };
+  const page = Object.values((j2.query && j2.query.pages) || {})[0];
+  if (!page || !page.extract) return null;
+  const url = page.fullurl ||
+    "https://" + lang + ".wikipedia.org/wiki/" + encodeURIComponent(best.title.replace(/ /g, "_"));
+  return { text: shortAnswer(page.extract), raw: page.extract, title: best.title,
+           sources: [{ title: best.title + " — Wikipedia", url }] };
 }
 
 async function answer(q) {
   const urdu = isUrdu(q);
-  const lang = urdu ? "ur" : "en";
+  const t = extractTopic(q);
+  const topic = t.enTopic || t.topic;
+  if (!topic) return { text: urdu ? "سوال میں موضوع صاف لکھیں۔" : "Sawal me topic saaf likho.", sources: [] };
+
+  /* Capital sawal: pehle seedha jawab */
+  if (t.isCapital && t.country) {
+    const page = await wikiSearch(t.country, "en", tokensOf(t.country)).catch(() => null);
+    if (page) {
+      const direct = capitalFromExtract(t.country, page.raw);
+      if (direct) return { text: direct + "\n\n" + firstSentence(page.raw), sources: page.sources };
+    }
+    const cap = await wikiSearch(t.country + " capital", "en", tokensOf(t.country)).catch(() => null);
+    if (cap) {
+      const direct = capitalFromExtract(t.country, cap.raw);
+      if (direct) return { text: direct, sources: cap.sources };
+    }
+  }
 
   const jobs = [
-    duckSearch(q).catch(() => null),
-    wikiSearch(q, lang).catch(() => null)
+    wikiSearch(topic, "en", t.enTokens).catch(() => null),
+    duckSearch(topic, t.enTokens).catch(() => null)
   ];
-  /* Roman Urdu / mixed sawal: English Wikipedia bhi try karo */
-  if (!urdu) jobs.push(wikiSearch(q, "ur").catch(() => null));
-  const results = await Promise.all(jobs);
-
-  const texts = [];
-  const sources = [];
-  const seen = new Set();
-  for (const res of results) {
-    if (!res) continue;
-    if (res.text && !texts.some((t) => t.slice(0, 80) === res.text.slice(0, 80))) {
-      texts.push(res.text);
-    }
-    for (const s of res.sources) {
-      if (!seen.has(s.url) && sources.length < 5) { seen.add(s.url); sources.push(s); }
-    }
+  if (urdu && t.topic) jobs.push(wikiSearch(t.topic, "ur", tokensOf(t.topic)).catch(() => null));
+  const results = (await Promise.all(jobs)).filter(Boolean);
+  /* Urdu sawal par Urdu jawab pehle, warna English topic wala */
+  results.sort((a, b) => {
+    const au = /[\u0600-\u06FF]/.test(a.text) ? 1 : 0;
+    const bu = /[\u0600-\u06FF]/.test(b.text) ? 1 : 0;
+    return urdu ? bu - au : au - bu;
+  });
+  if (!results.length) {
+    return { text: urdu
+      ? "معذرت، اس سوال کا صحیح جواب نہیں ملا۔ موضوع صاف لکھ کر دوبارہ پوچھیں۔"
+      : "Sahi jawab nahi mila. Topic saaf likh kar dobara poochho, masalan sirf 'Physics'.",
+      sources: [] };
   }
-
-  if (!texts.length) {
-    return {
-      text: urdu
-        ? "معذرت، اس سوال کا جواب نہیں ملا۔ سوال تھوڑا بدل کر لکھیں۔"
-        : "Jawab nahi mila. Sawal thora badal kar likho, masalan naam ya topic saaf likho.",
-      sources
-    };
-  }
-  return { text: texts.slice(0, 2).join("\n\n"), sources };
+  return { text: results[0].text, sources: results[0].sources };
 }
 
 async function ask(q) {
@@ -245,6 +338,92 @@ form.addEventListener("submit", (e) => { e.preventDefault(); ask(input.value); }
 document.getElementById("chips").addEventListener("click", (e) => {
   if (e.target.classList.contains("chip")) ask(e.target.textContent);
 });
+
+
+/* AI Video — free: 3 AI scenes, animated record, download */
+const videoPanel=document.getElementById("videoPanel");
+const vprompt=document.getElementById("vprompt");
+const makeVideoBtn=document.getElementById("makeVideo");
+const vstatus=document.getElementById("vstatus");
+const vpreview=document.getElementById("vpreview");
+const vdownload=document.getElementById("vdownload");
+document.getElementById("videoBtn").addEventListener("click",()=>{
+  videoPanel.classList.toggle("open");
+  if(videoPanel.classList.contains("open")) vprompt.focus();
+});
+function scenePrompts(prompt){
+  return [prompt+", cinematic wide shot, high quality",
+          prompt+", close up, dramatic light, high quality",
+          prompt+", beautiful ending scene, golden light, high quality"];
+}
+function loadScene(prompt,seed){
+  return new Promise((resolve)=>{
+    const img=new Image(); img.crossOrigin="anonymous";
+    const done=()=>resolve(img.complete&&img.naturalWidth?img:null);
+    img.onload=done; img.onerror=()=>resolve(null);
+    img.src="https://image.pollinations.ai/prompt/"+encodeURIComponent(prompt)+
+      "?width=720&height=1280&seed="+seed+"&nologo=true";
+    setTimeout(()=>resolve(img.complete&&img.naturalWidth?img:null),25000);
+  });
+}
+async function makeVideo(){
+  const prompt=vprompt.value.trim();
+  if(!prompt){ vstatus.textContent="Pehle prompt likho."; return; }
+  if(!window.MediaRecorder){ vstatus.textContent="Is browser me video record nahi hota."; return; }
+  makeVideoBtn.disabled=true; vpreview.style.display="none"; vdownload.style.display="none";
+  try{
+    vstatus.textContent="3 scenes ban rahe hain…";
+    const prompts=scenePrompts(prompt);
+    const imgs=await Promise.all(prompts.map((p,i)=>loadScene(p,Date.now()%100000+i*17)));
+    const W=720,H=1280,canvas=document.createElement("canvas");
+    canvas.width=W; canvas.height=H;
+    const ctx=canvas.getContext("2d");
+    const stream=canvas.captureStream(30);
+    const mime=["video/webm;codecs=vp9","video/webm;codecs=vp8","video/webm"]
+      .find((m)=>MediaRecorder.isTypeSupported(m))||"";
+    const rec=new MediaRecorder(stream,mime?{mimeType:mime,videoBitsPerSecond:4000000}:undefined);
+    const chunks=[]; rec.ondataavailable=(e)=>{ if(e.data.size) chunks.push(e.data); };
+    const stopped=new Promise((r)=>{ rec.onstop=r; });
+    const draw=(img,t,idx)=>{
+      ctx.fillStyle="#0b3d2e"; ctx.fillRect(0,0,W,H);
+      if(img){
+        const scale=1.08+t*0.14, dw=W*scale, dh=H*scale;
+        const dx=(W-dw)/2+(idx%2? -1:1)*t*22, dy=(H-dh)/2-t*16;
+        try{ ctx.drawImage(img,dx,dy,dw,dh); }catch(e){}
+      }else{
+        const g=ctx.createLinearGradient(0,0,W,H);
+        g.addColorStop(0,"#0b3d2e"); g.addColorStop(1,"#19c37d");
+        ctx.fillStyle=g; ctx.fillRect(0,0,W,H);
+        ctx.fillStyle="#fff"; ctx.font="bold 42px system-ui"; ctx.textAlign="center";
+        ctx.fillText(prompt.slice(0,28),W/2,H/2);
+      }
+    };
+    vstatus.textContent="Video record ho rahi hai… 9 second";
+    rec.start(200);
+    const sceneMs=3000;
+    for(let i=0;i<3;i++){
+      const start=performance.now();
+      await new Promise((resolve)=>{
+        const frame=(now)=>{
+          const t=Math.min(1,(now-start)/sceneMs);
+          draw(imgs[i],t,i);
+          if(t<1) requestAnimationFrame(frame); else resolve();
+        };
+        requestAnimationFrame(frame);
+      });
+    }
+    rec.stop(); await stopped;
+    const blob=new Blob(chunks,{type:"video/webm"});
+    const url=URL.createObjectURL(blob);
+    vpreview.src=url; vpreview.style.display="block";
+    vdownload.href=url; vdownload.style.display="block";
+    vstatus.textContent="Video tayyar hai ✅";
+  }catch(e){
+    vstatus.textContent="Video nahi bani. Dobara try karo.";
+  }finally{ makeVideoBtn.disabled=false; }
+}
+makeVideoBtn.addEventListener("click",makeVideo);
+vprompt.addEventListener("keydown",(e)=>{ if(e.key==="Enter"){ e.preventDefault(); makeVideo(); } });
 
 addMsg("Assalam-o-Alaikum! Main ChatPat hun. Sawal likho, main web par search karke jawab dunga, sources ke sath.", "bot");
 input.focus();
